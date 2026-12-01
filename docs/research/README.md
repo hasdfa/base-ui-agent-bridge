@@ -8,6 +8,7 @@ The evidence behind [`../spec.md`](../spec.md), gathered on 2026-12-01.
 | [`base-ui-forms.md`](base-ui-forms.md) | Base UI 1.9.0 form controls: DOM signature, reading state, driving with scripted events, guards. Backed by the tests in [`../../probes/forms`](../../probes/forms). |
 | [`base-ui-structure.md`](base-ui-structure.md) | Tabs, accordion, collapsible, dialog, alert dialog, popover, menu, toolbar, tooltip, toast. Backed by [`../../probes/overlays`](../../probes/overlays). |
 | [`golden-act-call.json`](golden-act-call.json) | The `act` call Claude Sonnet 5.5 sent to UI SDK's bridge in the baseline run below. The bridge must accept its `input` unchanged on the Base UI screen. |
+| [`probe-round-2.md`](probe-round-2.md) | A second probe round run while the spec was in review: native textarea, select, checkbox and radio under React, closing a Select or Menu without picking, and whether a "quiet page" wait sees what a step set in motion. Backed by `probes/forms/native.test.tsx`, `probes/forms/select-close.test.tsx` and `probes/overlays/quiet.test.tsx`. |
 
 In the reports, Base UI paths are relative to `packages/react/src/` in [mui/base-ui](https://github.com/mui/base-ui) at tag `v1.9.0`, UI SDK paths are relative to the root of vercel-labs/ui, and probe paths (`forms/…`, `overlays/…`) are relative to [`../../probes`](../../probes). Where a report cites `overlays/fixtures/…`, read `benchmarks/agent/src/…`: the probes now import the benchmark's own screen instead of a copy.
 
