@@ -18,7 +18,7 @@ This repo tests whether the component library is the part that matters. On the t
 
 **The agent does the same work.** On either bridge the task took 2 tool calls, about 2k characters of tool output and about 16k tokens. With browser tools on the same Base UI screen it took 17 calls, 41k characters and 231k tokens. Every run was correct. The [table is below](#benchmark).
 
-**Your app does not change.** The bridge finds components from the roles and attributes Base UI already renders, and drives them with scripted events. The benchmark screen is UI SDK's own Base UI screen, unmodified. There are no wrappers to add and no components to rewrite, and the bridge has no runtime dependencies.
+**Your app does not change.** The bridge finds components from the roles and attributes Base UI already renders, and drives them with scripted events. The benchmark screen is UI SDK's own Base UI screen with none of its code changed. There are no wrappers to add and no components to rewrite, and the bridge has no runtime dependencies.
 
 **You stay on a stable library.** Base UI is at 1.9.0. UI SDK is in beta (0.1.0-beta.23 when this was measured).
 
