@@ -12,4 +12,4 @@ bunx playwright@1.65.1 install chromium    # once
 cd probes && bun run test
 ```
 
-The 129 tests run in headless Chromium through Vitest's browser mode.
+The 134 tests run in headless Chromium through Vitest's browser mode.
