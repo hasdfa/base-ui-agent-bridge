@@ -958,6 +958,18 @@ test.each(["input", "textarea"] as const)("%s writes once per new value and skip
   expect(nativeInput.mock.calls.map(([event]) => event.bubbles)).toEqual([true, true])
 })
 
+test("enforces a maximum text length of zero before asking for approval", async () => {
+  const changed = vi.fn(), allow = vi.fn(() => true)
+  mount(<Input aria-label="Empty" maxLength={0} onValueChange={changed} />)
+  const agent = createAgent({ allow })
+  expect(await set(agent, "Empty", "setValue", "x")).toMatchObject({
+    ok: false, error: { step: 0, message: "setValue on Empty (c1) takes at most 0 characters, not 1." },
+  })
+  expect(await set(agent, "Empty", "setValue", "")).toMatchObject({ ok: true })
+  expect(allow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
 test("writes a current secret value through the input event anyway", async () => {
   const root = html('<input type="password" aria-label="Password" value="private">')
   const input = vi.fn()
@@ -1115,6 +1127,19 @@ test("a secret item requires an exact name and never appears in the miss", async
   expect((await set(agent, "Currency", "setValue", "Euro CANARY-ITEM")).ok).toBe(true)
 })
 
+test("a missing item points only to a listed public field with an exact item", async () => {
+  html('<select aria-label="Target"><option>Basic</option></select>' +
+    '<select aria-label="Exact"><option value="usd">US Dollar</option></select>' +
+    '<select aria-label="Partial"><option>US Dollar coin</option></select>' +
+    '<select aria-label="Hidden" hidden><option>US Dollar</option></select>' +
+    '<select aria-label="Private" data-agent-secret><option>US Dollar</option></select>')
+  const agent = createAgent()
+  expect((await set(agent, "Target", "setValue", "US Dollar")).error?.message)
+    .toMatch(/^No item "US Dollar" in Target .* It is in Exact \(c2\)\.$/)
+  expect((await set(agent, "Target", "setValue", 42)).error?.message)
+    .toBe('No item "42" in Target (c1). Its items: Basic.')
+})
+
 test.each(["Notes", ""])("argument-free accordion actions use its sole item with label %j", async label => {
   mount(<Accordion.Root aria-label="Sections"><Accordion.Item value="notes">
     <Accordion.Header><Accordion.Trigger>{label}</Accordion.Trigger></Accordion.Header>
@@ -1193,6 +1218,38 @@ test("a click alias opens an accordion item and leaves an already-open panel alo
   expect(agent.snapshot()[0].value).toEqual(["Notes"])
   expect(changed).toHaveBeenCalledTimes(1)
   expect((await set(agent, "Notes", "close")).ok).toBe(true)
+})
+
+test("bare open, close and toggle use the accordion item named by the ref", async () => {
+  const changed = vi.fn()
+  mount(<Accordion.Root aria-label="Topics" multiple onValueChange={changed} defaultValue={["Pinned"]}>
+    {["Pinned", "Notes"].map(label => <Accordion.Item key={label} value={label}>
+      <Accordion.Header><Accordion.Trigger>{label}</Accordion.Trigger></Accordion.Header>
+      <Accordion.Panel>More {label}</Accordion.Panel>
+    </Accordion.Item>)}
+  </Accordion.Root>)
+  const agent = createAgent()
+  for (const [action, value] of [["open", ["Pinned", "Notes"]], ["close", ["Pinned"]],
+    ["toggle", ["Pinned", "Notes"]], ["toggle", ["Pinned"]]] as const) {
+    expect(await set(agent, "Notes", action)).toMatchObject({ ok: true, steps: [{ changes: [{ value }] }] })
+  }
+  expect(changed.mock.calls.map(([value]) => value)).toEqual([["Pinned", "Notes"], ["Pinned"], ["Pinned", "Notes"], ["Pinned"]])
+})
+
+test("expect requires every selected accordion item and preserves the order", async () => {
+  mount(<Accordion.Root aria-label="Topics" multiple defaultValue={["Billing", "Notes"]}>
+    {["Billing", "Notes"].map(label => <Accordion.Item key={label} value={label}>
+      <Accordion.Header><Accordion.Trigger>{label}</Accordion.Trigger></Accordion.Header>
+      <Accordion.Panel>More {label}</Accordion.Panel>
+    </Accordion.Item>)}
+  </Accordion.Root>)
+  const agent = createAgent()
+  expect(await set(agent, "Topics", "expect", ["billing", "NOTES"])).toMatchObject({ ok: true })
+  for (const asked of [["Billing", "Wrong"], ["Wrong", "Notes"], ["Notes", "Billing"], "Wrong"]) {
+    expect(await set(agent, "Topics", "expect", asked)).toMatchObject({
+      ok: false, error: { step: 0, message: `Topics (c1) is ["Billing","Notes"], not ${JSON.stringify(asked)}.` },
+    })
+  }
 })
 
 test.each(["collapsible", "select", "menu", "dialog", "alert dialog"] as const)("%s opens and closes once per absolute action", async kind => {
@@ -1375,6 +1432,103 @@ test("verifies Select choice while a controlled popup remains open", async () =>
   expect([...document.querySelectorAll<HTMLElement>("[role=listbox]")].some(visible)).toBe(false)
 })
 
+test("asks before deselecting a confirmed Base UI Select option", async () => {
+  const changed = vi.fn(), opened = vi.fn()
+  mount(Country({ defaultValue: "de", onValueChange: changed, onOpenChange: opened }, { marked: true }))
+  const allow = vi.fn(() => true).mockReturnValueOnce(true).mockReturnValueOnce(false)
+  const agent = createAgent({ allow })
+  expect(await set(agent, "Country", "setValue", "United States")).toMatchObject({
+    ok: false, error: { step: 0, message: 'The person said no to "Change country".' },
+  })
+  expect(allow).toHaveBeenLastCalledWith(expect.objectContaining({ confirm: "Change country" }), expect.anything())
+  expect(changed).not.toHaveBeenCalled()
+  expect(opened.mock.calls.map(([open]) => open)).toEqual([true, false])
+  expect(agent.snapshot()).toMatchObject([{ label: "Country", open: false, value: "Germany" }])
+})
+
+test.each([false, true])("tracks a satisfied Select write by its folded trigger text (reverted: %s)", async reverted => {
+  const changed = vi.fn(), saved = vi.fn()
+  let reset!: () => void
+  function Form() {
+    const [value, setValue] = useState("us")
+    reset = () => flushSync(() => setValue("de"))
+    return <>
+      <Select.Root items={countries} value={value} onValueChange={changed}>
+        <Select.Trigger aria-label="Country"><Select.Value>{value === "us" ? "UNITED STATES" : "Germany"}</Select.Value></Select.Trigger>
+        <CountryOptions />
+      </Select.Root>
+      <button onClick={saved}>Save</button>
+    </>
+  }
+  mount(<Form />)
+  const agent = createAgent({ allow: step => {
+    if (reverted && step.label === "Save") reset()
+    return true
+  } })
+  const result = await agent.act({ steps: [
+    { ref: "Country", action: "setValue", args: ["United States"] },
+    { ref: "Save", action: "press" },
+  ] })
+  if (reverted) expect(result).toMatchObject({
+    ok: false, error: { step: 0, message: expect.stringContaining('didn\'t last: it is "Germany" now.') },
+    steps: [{ step: 0 }],
+  })
+  else expect(result).toMatchObject({ ok: true, steps: [{ step: 0 }, { step: 1 }] })
+  expect(changed).not.toHaveBeenCalled()
+  expect(saved).toHaveBeenCalledTimes(reverted ? 0 : 1)
+})
+
+test("rechecks a Select choice the app selects during approval if cleanup reverts it", async () => {
+  const changed = vi.fn()
+  let selectGermany!: () => void
+  function Example() {
+    const [value, setValue] = useState("us")
+    selectGermany = () => flushSync(() => setValue("de"))
+    return Country({ value, onValueChange: changed, onOpenChange: open => { if (!open) setValue("us") } })
+  }
+  mount(<Example />)
+  const clicked = vi.fn()
+  const allow = vi.fn(() => true).mockImplementationOnce(() => true).mockImplementationOnce(() => {
+    get(document, '[role="option"]:last-child').addEventListener("click", clicked)
+    selectGermany()
+    return true
+  })
+  const agent = createAgent({ allow })
+  expect(await set(agent, "Country", "setValue", "Germany")).toMatchObject({
+    ok: false, error: { step: 0, message: expect.stringContaining('didn\'t last: it is "United States" now.') },
+    steps: [{ step: 0 }],
+  })
+  expect(agent.snapshot()).toMatchObject([{ label: "Country", open: false, value: "United States" }])
+  expect(allow).toHaveBeenCalledTimes(2)
+  expect(clicked).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+test("refuses ambiguous Select readback when the chosen option was replaced", async () => {
+  const changed = vi.fn()
+  function Example() {
+    const [value, setValue] = useState("us")
+    return <Select.Root value={value} onValueChange={next => {
+      changed(next)
+      if (next !== null) setValue(next)
+    }}>
+      <Select.Trigger aria-label="Country"><Select.Value>Chosen country</Select.Value></Select.Trigger>
+      <Select.Portal><Select.Positioner><Select.Popup><Select.List>
+        <Select.Item value="us"><Select.ItemText>United States</Select.ItemText></Select.Item>
+        <Select.Item key={value} value="de"><Select.ItemText>Germany</Select.ItemText></Select.Item>
+        {value === "de" && <Select.Item value="de-alt"><Select.ItemText>Germany</Select.ItemText></Select.Item>}
+      </Select.List></Select.Popup></Select.Positioner></Select.Portal>
+    </Select.Root>
+  }
+  mount(<Example />)
+  const agent = createAgent()
+  expect(await set(agent, "Country", "setValue", "Germany")).toMatchObject({
+    ok: false, error: { step: 0, message: expect.stringContaining("took undefined, not true") },
+  })
+  expect(changed).toHaveBeenCalledExactlyOnceWith("de")
+  expect(agent.snapshot()).toMatchObject([{ label: "Country", open: false, value: "Chosen country" }])
+})
+
 test("uses a radio's form owner and keeps unnamed native radios independent", async () => {
   const root = html(`
     <form id="first"><input type="radio" name="mode" value="on" checked aria-label="On"></form>
@@ -1458,7 +1612,8 @@ test("checks field state and selected labels, with row words for stateless contr
   const agent = createAgent()
   for (const [ref, wanted] of [
     ["Text", ["niño"]], ["Choice", "GERMANY"], ["Empty", null], ["Empty", []], ["Missing", ""],
-    ["accordion", ["FIRST", "second"]], ["Manage", false], ["Manage", "Priya Shah Admin"], ["Inspect", "Priya Shah Admin"], ["Flag", true],
+    ["accordion", ["FIRST", "second"]], ["Manage", false], ["Manage", "Priya Shah Admin"], ["Inspect", "Priya Shah Admin"],
+    ["Inspect", "inspect"], ["Flag", true],
     ["Shipping", "Express"], ["Shipping", "exp"],
   ] as const) {
     expect((await set(agent, ref, "expect", wanted)).ok).toBe(true)
@@ -1871,6 +2026,25 @@ test("verifies a native select choice when its control and options remount", asy
   expect(result.ok).toBe(true)
 })
 
+test.each(["label", "value"] as const)("does not verify a remounted native option with a different %s", async changed => {
+  function Example() {
+    const [remounted, setRemounted] = useState(false)
+    const value = remounted && changed === "value" ? "final" : "after"
+    const label = remounted && changed === "label" ? "Revised" : "After"
+    return <select key={String(remounted)} aria-label="Target" defaultValue={remounted ? value : "before"} onChange={() => setRemounted(true)}>
+      <option value="before">Before</option><option value={value}>{label}</option>
+    </select>
+  }
+  const root = mount(<Example />)
+  const select = get(root, "select")
+  const agent = createAgent()
+  const [{ ref }] = agent.snapshot()
+  const result = await set(agent, ref, "setValue", "After")
+  expect(result).toMatchObject({ ok: false, error: { step: 0 }, steps: [] })
+  expect(select.isConnected).toBe(false)
+  expect(agent.snapshot()[0]).toMatchObject({ ref, value: changed === "label" ? "Revised" : "After" })
+})
+
 test("verifies the chosen Base UI radio state even when there is no companion input", async () => {
   const changed = vi.fn()
   const root = mount(<RadioGroup aria-label="Mode" onValueChange={changed}>
@@ -1929,6 +2103,123 @@ test("requires the old panel to close even when a collapsible trigger is removed
   expect(clicked).toHaveBeenCalledTimes(1)
   expect(visible(panel)).toBe(true)
   expect(result.ok).toBe(false)
+})
+
+test.each(["no panel", "hidden panel", "detached panel"] as const)("verifies a disappearing collapsible as closed with %s", async panelState => {
+  function Example() {
+    const [closed, setClosed] = useState(false)
+    return <Collapsible.Root open={!closed} onOpenChange={open => setClosed(!open)}>
+      {!closed && <Collapsible.Trigger>Details</Collapsible.Trigger>}
+      {panelState !== "no panel" && (panelState !== "detached panel" || !closed) &&
+        <Collapsible.Panel keepMounted>More information</Collapsible.Panel>}
+    </Collapsible.Root>
+  }
+  const root = mount(<Example />)
+  const agent = createAgent()
+  const [entry] = agent.snapshot()
+  expect(entry.open).toBe(true)
+  const result = await set(agent, "Details", "click")
+  expect(result).toMatchObject({ ok: true, steps: [{ ref: entry.ref,
+    changes: [{ component: "collapsible", key: "open", value: false }], gone: [`${entry.ref} Details`] }] })
+  expect(root.querySelector("button")).toBeNull()
+})
+
+test("does not verify an open when the collapsible trigger disappears", async () => {
+  function Example() {
+    const [open, setOpen] = useState(false)
+    return <Collapsible.Root open={open} onOpenChange={setOpen}>
+      {!open && <Collapsible.Trigger>Details</Collapsible.Trigger>}
+      <Collapsible.Panel>More information</Collapsible.Panel>
+    </Collapsible.Root>
+  }
+  const root = mount(<Example />)
+  const result = await set(createAgent(), "Details", "setOpen", true)
+  expect(result).toMatchObject({ ok: false, error: { step: 0, message: expect.stringContaining("took undefined, not true") } })
+  expect(root.querySelector("button")).toBeNull()
+  expect(root.textContent).toContain("More information")
+})
+
+test("requires explicit aria-expanded false to verify a collapsible close", async () => {
+  const root = html('<button aria-expanded="true">Details</button>')
+  const trigger = get(root, "button")
+  trigger.onclick = () => trigger.setAttribute("aria-expanded", "undefined")
+  const result = await set(createAgent(), "Details", "setOpen", false)
+  expect(result).toMatchObject({ ok: false, error: { step: 0, message: expect.stringContaining("took undefined, not false") } })
+})
+
+test("checks collapsible press text again after approval", async () => {
+  const changed = vi.fn(), clicked = vi.fn()
+  const root = mount(<Collapsible.Root onOpenChange={changed}>
+    <Collapsible.Trigger onClick={clicked}>Details</Collapsible.Trigger><Collapsible.Panel>More information</Collapsible.Panel>
+  </Collapsible.Root>)
+  const trigger = get(root, "button")
+  const allow = vi.fn(() => {
+    trigger.textContent = "Details moved"
+    return true
+  })
+  const agent = createAgent({ allow })
+  const [entry] = agent.snapshot()
+  expect(await set(agent, entry.ref, "press", 42)).toMatchObject({
+    ok: false, error: { step: 0, message: 'No button "42" in c1. Buttons: none.' },
+  })
+  expect(allow).not.toHaveBeenCalled()
+  expect(await set(agent, entry.ref, "press", "Details")).toMatchObject({
+    ok: false, error: { step: 0, message: 'No button "Details" in c1. Buttons: none.' },
+  })
+  expect(allow).toHaveBeenCalledOnce()
+  expect(clicked).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+test("a collapsible press retires earlier writes after its click resets a field", async () => {
+  const changed = vi.fn()
+  function Example() {
+    const [value, setValue] = useState("")
+    return <>
+      <Input aria-label="Draft" value={value} onValueChange={setValue} />
+      <Collapsible.Root onOpenChange={open => { changed(open); setValue("") }}>
+        <Collapsible.Trigger>Preview</Collapsible.Trigger><Collapsible.Panel>Preview contents</Collapsible.Panel>
+      </Collapsible.Root>
+    </>
+  }
+  mount(<Example />)
+  await expect(createAgent().act({ steps: [
+    { ref: "Draft", action: "setValue", args: ["Text"] },
+    { ref: "Preview", action: "click" },
+  ] })).resolves.toMatchObject({ ok: true, steps: [{ step: 0 }, { step: 1 }], values: { "c1 Draft": "" } })
+  expect(changed).toHaveBeenCalledExactlyOnceWith(true)
+})
+
+test("verifies opening a collapsible whose trigger remounts with the same ref", async () => {
+  function Example() {
+    const [open, setOpen] = useState(false)
+    return <Collapsible.Root open={open} onOpenChange={setOpen}>
+      <Collapsible.Trigger key={String(open)}>Details</Collapsible.Trigger>
+      <Collapsible.Panel>More information</Collapsible.Panel>
+    </Collapsible.Root>
+  }
+  const root = mount(<Example />)
+  const trigger = get(root, "button")
+  const agent = createAgent()
+  const [entry] = agent.snapshot()
+  expect(await set(agent, entry.ref, "setOpen", true)).toMatchObject({ ok: true, steps: [{ ref: entry.ref }] })
+  expect(trigger.isConnected).toBe(false)
+  expect(agent.snapshot()).toMatchObject([{ ref: entry.ref, open: true }])
+})
+
+test("fails verification when a checkbox disappears even if a checked replacement reclaims its ref", async () => {
+  function Example() {
+    const [checked, setChecked] = useState(false)
+    return <Checkbox.Root key={String(checked)} aria-label="Target" style={sized} checked={checked} onCheckedChange={setChecked} />
+  }
+  const root = mount(<Example />)
+  const checkbox = get(root, '[role="checkbox"]')
+  const agent = createAgent()
+  const [entry] = agent.snapshot()
+  const result = await set(agent, entry.ref, "setChecked", true)
+  expect(result).toMatchObject({ ok: false, error: { step: 0, message: expect.stringContaining("took undefined, not true") } })
+  expect(checkbox.isConnected).toBe(false)
+  expect(agent.snapshot()).toMatchObject([{ ref: entry.ref, checked: true }])
 })
 
 test.each(["select", "menu", "dialog"] as const)("%s closes with Escape on the popup and never clicks the trigger to close", async kind => {
