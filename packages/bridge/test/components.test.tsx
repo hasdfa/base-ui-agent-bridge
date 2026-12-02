@@ -1,6 +1,7 @@
 import { Accordion } from "@base-ui/react/accordion"
 import { Autocomplete } from "@base-ui/react/autocomplete"
 import { Combobox } from "@base-ui/react/combobox"
+import { NavigationMenu } from "@base-ui/react/navigation-menu"
 import { NumberField } from "@base-ui/react/number-field"
 import { Slider } from "@base-ui/react/slider"
 import { createRef, useState } from "react"
@@ -485,6 +486,106 @@ test("sets a NumberField and preserves its stepper buttons", async () => {
   expect(agent.snapshot()).toEqual([entries[0], { ...number, value: 5 }, entries[2]])
 })
 
+test("keeps nested NavigationMenu lists and their items independent", async () => {
+  const primary = vi.fn(), secondary = vi.fn()
+  mount(<NavigationMenu.Root aria-label="Primary" onValueChange={primary}>
+    <NavigationMenu.List><NavigationMenu.Item value="docs">
+      <span><NavigationMenu.Trigger>Documentation</NavigationMenu.Trigger></span>
+      <NavigationMenu.Content>Docs overview</NavigationMenu.Content>
+      <NavigationMenu.Root render={<nav />} aria-label="Secondary" onValueChange={secondary}>
+        <NavigationMenu.List><NavigationMenu.Item value="account">
+          <NavigationMenu.Trigger>Account</NavigationMenu.Trigger>
+          <NavigationMenu.Content>Account overview</NavigationMenu.Content>
+        </NavigationMenu.Item></NavigationMenu.List>
+        <NavigationMenu.Portal><NavigationMenu.Positioner><NavigationMenu.Popup>
+          <NavigationMenu.Viewport />
+        </NavigationMenu.Popup></NavigationMenu.Positioner></NavigationMenu.Portal>
+      </NavigationMenu.Root>
+    </NavigationMenu.Item></NavigationMenu.List>
+  </NavigationMenu.Root>)
+  const agent = createAgent()
+  await expect(agent.query({ kind: "navigation-menu" })).resolves.toMatchObject([
+    { label: "Primary", items: [item("Documentation")] },
+    { label: "Secondary", items: [item("Account")] },
+  ])
+  await expect(act(agent, "Secondary", "setValue", "Account")).resolves.toMatchObject({ ok: true })
+  expect(secondary).toHaveBeenCalledExactlyOnceWith("account", expect.any(Object))
+  expect(primary).not.toHaveBeenCalled()
+})
+
+test("closes an already closed NavigationMenu without approval or dispatch", async () => {
+  const changed = vi.fn(), allow = vi.fn(() => true)
+  mount(components.navigationMenu(changed))
+  const agent = createAgent({ allow })
+  await expect(act(agent, "Site navigation", "close")).resolves.toMatchObject({ ok: true })
+  expect(agent.snapshot()[0]).toMatchObject({ open: false, value: null })
+  expect(allow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+test("requires an item name for setOpen even when a NavigationMenu has just one item", async () => {
+  const changed = vi.fn(), allow = vi.fn(() => true)
+  mount(<NavigationMenu.Root aria-label="Site navigation" onValueChange={changed}>
+    <NavigationMenu.List><NavigationMenu.Item value="docs">
+      <NavigationMenu.Trigger>Documentation</NavigationMenu.Trigger>
+      <NavigationMenu.Content>Docs overview</NavigationMenu.Content>
+    </NavigationMenu.Item></NavigationMenu.List>
+  </NavigationMenu.Root>)
+  const agent = createAgent({ allow })
+  await rejectStep(agent, "setOpen on Site navigation (c1) takes one of its items: Documentation.",
+    "Site navigation", "setOpen", true)
+  expect(allow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+test("prefers the open NavigationMenu with shown content over one with hidden linked content", async () => {
+  const root = mount(<>{[true, false].map(hidden => <NavigationMenu.Root key={String(hidden)} aria-label="Site navigation" defaultValue="docs">
+    <NavigationMenu.List><NavigationMenu.Item value="docs">
+      <NavigationMenu.Trigger>Documentation</NavigationMenu.Trigger>
+      <NavigationMenu.Content>
+        <NavigationMenu.Link href="#reference">API reference</NavigationMenu.Link>
+      </NavigationMenu.Content>
+    </NavigationMenu.Item></NavigationMenu.List>
+    <NavigationMenu.Portal><NavigationMenu.Positioner><NavigationMenu.Popup id={hidden ? "hidden-docs" : "shown-docs"} style={{ display: hidden ? "none" : "block" }}>
+      <NavigationMenu.Viewport />
+    </NavigationMenu.Popup></NavigationMenu.Positioner></NavigationMenu.Portal>
+  </NavigationMenu.Root>)}</>)
+  await waitForPopup("#shown-docs")
+  expect(get(root, "button").getAttribute("aria-controls")).toBe("hidden-docs")
+  const agent = createAgent()
+  const menus = agent.snapshot().filter(entry => entry.component === "navigation-menu")
+  expect(menus).toMatchObject([{ open: true }, { open: true, buttons: ["API reference"] }])
+  expect(menus[0].buttons).toBeUndefined()
+  const result = await act(agent, "Site navigation", "expect", "Documentation")
+  expect(result).toMatchObject({ ok: true, steps: [{ ref: menus[1].ref }] })
+})
+
+test("keeps listed NavigationMenu content under Base UI advisory cover", async () => {
+  mount(components.navigationMenu(vi.fn()))
+  const agent = createAgent()
+  await expect(act(agent, "Documentation", "press")).resolves.toMatchObject({ ok: true })
+  const content = await waitForPopup("#nav-content")
+  expect(agent.snapshot()[0].buttons).toEqual(["API reference"])
+  const portal = content.closest("[data-base-ui-portal]")!
+  portal.setAttribute("data-base-ui-inert", "")
+  portal.setAttribute("aria-hidden", "true")
+  await Promise.resolve()
+  expect(agent.snapshot()[0].buttons).toEqual(["API reference"])
+})
+
+test("presses a link scoped to the label of an open NavigationMenu", async () => {
+  mount(components.navigationMenu(vi.fn()))
+  const agent = createAgent()
+  await expect(act(agent, "Documentation", "press")).resolves.toMatchObject({ ok: true })
+  const content = await waitForPopup("#nav-content")
+  const clicked = vi.fn((event: Event) => event.preventDefault())
+  get(content, "a").addEventListener("click", clicked)
+  await expect(act(agent, "Site navigation > API reference", "press")).resolves.toMatchObject({
+    ok: true, steps: [{ result: 'Pressed "API reference".' }],
+  })
+  expect(clicked).toHaveBeenCalledOnce()
+})
+
 test("redacts every OTP slot and requires a ref to set the whole code", async () => {
   const changed = vi.fn(), completed = vi.fn()
   const root = mount(components.otpField(changed, completed))
@@ -878,6 +979,61 @@ test("writes nested NumberFields through their own companions, including an exte
   expect(get(root, '[aria-label="Inner"]')).toHaveProperty("value", "7")
 })
 
+test.each(["no id", "non-text type"] as const)("does not claim a NumberField display with %s", invalid => {
+  const root = mount(<NumberField.Root defaultValue={2} name="seats"><NumberField.Input aria-label="Seats" /></NumberField.Root>)
+  const display = get(root, '[aria-label="Seats"]')
+  if (invalid === "no id") display.removeAttribute("id")
+  else display.setAttribute("type", "search")
+  expect(createAgent().snapshot()).not.toContainEqual(expect.objectContaining({ component: "number-input", label: "Seats" }))
+})
+
+test("claims an explicitly named NumberField display only when the companion name matches", () => {
+  const root = mount(<NumberField.Root defaultValue={2} name="seats"><NumberField.Input aria-label="Seats" /></NumberField.Root>)
+  const display = get(root, '[aria-label="Seats"]')
+  display.setAttribute("name", "seats")
+  expect(createAgent().snapshot()).toMatchObject([{ component: "number-input", label: "Seats", value: 2 }])
+  display.setAttribute("name", "other")
+  expect(createAgent().snapshot()).toEqual([])
+})
+
+test.each(["clipPath", "width", "height", "overflow", "position"] as const)(
+  "does not claim a NumberField whose companion is missing its %s style", property => {
+    const root = mount(<NumberField.Root defaultValue={2} name="seats"><NumberField.Input aria-label="Seats" /></NumberField.Root>)
+    get(root, 'input[type="number"]').style[property] = ""
+    expect(createAgent().snapshot()).not.toContainEqual(expect.objectContaining({ component: "number-input", label: "Seats" }))
+  },
+)
+
+test("omits blank and invalid native number bounds and reports a finite step", () => {
+  html('<input type="number" aria-label="Seats" min=" " max="invalid" step=" 0.5 " value="2">')
+  const [number] = createAgent().snapshot()
+  expect(number).toMatchObject({ component: "number-input", label: "Seats", value: 2, step: 0.5 })
+  expect(number.min).toBeUndefined()
+  expect(number.max).toBeUndefined()
+})
+
+test.each(["4", NaN, Infinity])("a NumberField setValue requires a finite number (%s)", async value => {
+  const root = mount(<NumberField.Root defaultValue={2}><NumberField.Input aria-label="Seats" /></NumberField.Root>)
+  const changed = vi.fn(), allow = vi.fn(() => true)
+  get(root, 'input[type="number"]').addEventListener("input", changed)
+  const agent = createAgent({ allow })
+  await rejectStep(agent, `setValue on Seats (c1) takes a number, not ${JSON.stringify(value)}.`, "Seats", "setValue", value)
+  expect(agent.snapshot()[0].value).toBe(2)
+  expect(allow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
+test("honors a read-only mark on the NumberField companion", async () => {
+  const changed = vi.fn(), allow = vi.fn(() => true)
+  const root = mount(<NumberField.Root defaultValue={2} onValueChange={changed}><NumberField.Input aria-label="Seats" /></NumberField.Root>)
+  get(root, 'input[type="number"]').setAttribute("data-readonly", "")
+  const agent = createAgent({ allow })
+  expect(agent.snapshot()[0]).toMatchObject({ label: "Seats", actions: [] })
+  await rejectStep(agent, "number-input c1 takes no setValue now. It takes: nothing.", "Seats", "setValue", 4)
+  expect(allow).not.toHaveBeenCalled()
+  expect(changed).not.toHaveBeenCalled()
+})
+
 test("sets a NumberField whose format hides the number from its display", async () => {
   const committed = vi.fn()
   const root = mount(<NumberField.Root name="share" locale="en-US" defaultValue={0.5} format={{ style: "percent" }} onValueCommitted={committed}>
@@ -943,6 +1099,43 @@ test("reads and commits a bounded NumberField and reports the clamped number", a
   await rejectStep(agent, "setValue on Quantity (c1) took 10, not 40. It is 10 now.", "Quantity", "setValue", 40)
   expect(committed.mock.calls.map(([value]) => value)).toEqual([4.5, 10])
   await rejectStep(agent, "setValue on Quantity (c1) took 10, not 40. It is 10 now.", "Quantity", "setValue", 40)
+  await rejectStep(agent, "setValue on Quantity (c1) took 1, not -2. It is 1 now.", "Quantity", "setValue", -2)
+  await rejectStep(agent, "setValue on Quantity (c1) took 1, not -2. It is 1 now.", "Quantity", "setValue", -2)
+})
+
+test.each([
+  { value: 1, requested: 3 },
+  { value: 10, requested: 8 },
+  { value: 5, requested: 0 },
+  { value: 5, requested: 11 },
+])("reports a vetoed NumberField write from $value to $requested as unchanged", async ({ value, requested }) => {
+  const changed = vi.fn()
+  mount(<NumberField.Root value={value} min={1} max={10} onValueChange={changed}>
+    <NumberField.Input aria-label="Quantity" />
+  </NumberField.Root>)
+  const agent = createAgent()
+  await rejectStep(agent, `setValue on Quantity (c1) didn't take: it is still ${value}.`, "Quantity", "setValue", requested)
+  expect(changed).toHaveBeenCalled()
+})
+
+test("reports a reverted native number below its minimum as unchanged", async () => {
+  const root = html('<input type="number" aria-label="Quantity" min="1" value="1">')
+  const field = root.querySelector("input")!
+  field.oninput = () => { field.value = "1" }
+  await rejectStep(createAgent(), "setValue on Quantity (c1) didn't take: it is still 1.", "Quantity", "setValue", 0)
+})
+
+test("reports a NumberField that disappears during the write as unavailable in verification", async () => {
+  function Example() {
+    const [listed, setListed] = useState(true)
+    return listed && <NumberField.Root defaultValue={2} onValueCommitted={() => setListed(false)}>
+      <NumberField.Input aria-label="Quantity" />
+    </NumberField.Root>
+  }
+  mount(<Example />)
+  const agent = createAgent()
+  await rejectStep(agent, "setValue on Quantity (c1) took undefined, not 4. It is undefined now.", "Quantity", "setValue", 4)
+  expect(agent.snapshot()).toEqual([])
 })
 
 test("moves a range slider in order, committing both thumbs and rejecting crossed endpoints", async () => {
@@ -1141,7 +1334,7 @@ test("expect reports an unreadable Combobox value even when the row matches", as
 
 test("expect can check a selected label in a filtered multiple Combobox", async () => {
   mount(<Combobox.Root multiple name="fruit" defaultOpen defaultInputValue="Pe" defaultValue={["Pear", "Plum"]}
-    items={["Pear", "Plum"]}>
+    items={["Pear", "Peach", "Plum"]}>
     <Combobox.Trigger aria-label="Fruit">Fruit</Combobox.Trigger>
     <Combobox.Portal><Combobox.Positioner><Combobox.Popup aria-label="Fruit">
       <Combobox.Input aria-label="Search fruit" />
@@ -1154,6 +1347,10 @@ test("expect can check a selected label in a filtered multiple Combobox", async 
   const agent = createAgent()
   expect(agent.snapshot()[0].value).toBeUndefined()
   await expect(act(agent, "Fruit", "expect", "Pear")).resolves.toMatchObject({ ok: true })
+  expect(get(document, '[role=option][aria-selected=false]').textContent).toBe("Peach")
+  await expect(act(agent, "Fruit", "expect", "Peach")).resolves.toMatchObject({
+    ok: false, error: { message: "Fruit (c1) has a value that can't be read now." },
+  })
   await expect(act(agent, "Fruit", "expect", ["Pear"])).resolves.toMatchObject({
     ok: false, error: { message: "Fruit (c1) has a value that can't be read now." },
   })
@@ -1520,6 +1717,38 @@ test("commits two consecutive NumberField steps before a press", async () => {
   ] })).resolves.toMatchObject({ ok: true, values: { "c1 Quantity": 4 } })
   expect(committed.mock.calls.map(([value]) => value)).toEqual([3, 4])
   expect(saved).toHaveBeenCalledTimes(1)
+})
+
+test("confirms a marked NumberField write and rechecks it before dispatching Save", async () => {
+  const committed = vi.fn(), saved = vi.fn()
+  let reset!: () => void
+  function Form() {
+    const [value, setValue] = useState<number | null>(2)
+    reset = () => flushSync(() => setValue(2))
+    return <>
+      <NumberField.Root value={value} onValueChange={setValue} onValueCommitted={committed}>
+        <NumberField.Input aria-label="Quantity" />
+      </NumberField.Root>
+      <button onClick={saved}>Save</button>
+    </>
+  }
+  const root = mount(<Form />)
+  get(root, 'input[type="number"]').setAttribute("data-agent-confirm", "Change quantity")
+  const allow = vi.fn((step: AgentAction) => {
+    if (step.label === "Save") reset()
+    return true
+  })
+  const agent = createAgent({ allow })
+  await expect(agent.act({ steps: [
+    { ref: "Quantity", action: "setValue", args: [4] },
+    { ref: "Save", action: "press" },
+  ] })).resolves.toMatchObject({
+    ok: false, error: { step: 0, message: expect.stringContaining("didn't last: it is 2 now") },
+    steps: [{ step: 0 }],
+  })
+  expect(allow.mock.calls[0][0]).toMatchObject({ label: "Quantity", confirm: "Change quantity" })
+  expect(committed.mock.calls.map(([value]) => value)).toEqual([4])
+  expect(saved).not.toHaveBeenCalled()
 })
 
 test("validates combobox arguments and opens with ArrowDown when there is no separate trigger", async () => {

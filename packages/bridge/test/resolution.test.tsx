@@ -109,6 +109,96 @@ test("prefers native setValue over a press alias and names both native takers in
   expect(click).not.toHaveBeenCalled()
 })
 
+test("resolves click and text setValue to a press-only control when its name is shared", async () => {
+  const clicked = vi.fn()
+  const root = mount(<>
+    <button onClick={clicked}>Save</button><input type="checkbox" aria-label="Save" />
+    <button onClick={clicked}>42</button>
+  </>)
+  const agent = createAgent()
+  for (const action of ["click", "setValue"]) {
+    const result = await agent.act({ steps: [{ ref: "Save", action, args: ["Save"] }] })
+    expect(result).toMatchObject({ ok: true, steps: [{ ref: "c1", result: 'Pressed "Save".' }] })
+  }
+  await expect(agent.query({ within: "Save" })).resolves.toMatchObject({
+    error: expect.stringContaining('"Save" names 2 components'),
+  })
+  expect(await agent.act({ steps: [{ ref: "42", action: "setValue", args: [42] }] })).toMatchObject({
+    ok: false, error: { step: 0, message: "button c3 takes no setValue now. It takes: press." },
+  })
+  expect(clicked).toHaveBeenCalledTimes(2)
+  expect(root.querySelector("input")!.checked).toBe(false)
+})
+
+test("resolves a bare item press to an accordion over a same-named radio item", async () => {
+  const changed = vi.fn()
+  const root = mount(<>
+    <Accordion.Root aria-label="Topics" onValueChange={changed}>
+      {["Notes", "Billing"].map(label => <Accordion.Item key={label} value={label}>
+        <Accordion.Header><Accordion.Trigger>{label}</Accordion.Trigger></Accordion.Header>
+        <Accordion.Panel>More {label}</Accordion.Panel>
+      </Accordion.Item>)}
+    </Accordion.Root>
+    <fieldset><legend>Format</legend><label><input type="radio" name="format" defaultChecked /> Plain</label>
+      <label><input type="radio" name="format" /> Notes</label>
+    </fieldset>
+  </>)
+  const agent = createAgent()
+  const [accordion] = agent.snapshot()
+  await expect(agent.act({ steps: [{ ref: "Notes", action: "press" }] })).resolves.toMatchObject({
+    ok: true, steps: [{ ref: accordion.ref }],
+  })
+  expect(changed.mock.calls.map(([value]) => value)).toEqual([["Notes"]])
+  expect(root.querySelectorAll("input")[0].checked).toBe(true)
+})
+
+test("resolves the accordion setValue alias when a checkbox shares its label", async () => {
+  const root = mount(<>
+    <input type="checkbox" aria-label="Topics" />
+    <Accordion.Root aria-label="Topics">
+      <Accordion.Item value="notes"><Accordion.Header><Accordion.Trigger>Notes</Accordion.Trigger></Accordion.Header>
+        <Accordion.Panel>More Notes</Accordion.Panel>
+      </Accordion.Item>
+    </Accordion.Root>
+  </>)
+  const agent = createAgent()
+  const [, accordion] = agent.snapshot()
+  await expect(agent.act({ steps: [{ ref: "Topics", action: "setValue", args: ["Notes"] }] })).resolves.toMatchObject({
+    ok: true, steps: [{ ref: accordion.ref, changes: [{ component: "accordion", value: ["Notes"] }] }],
+  })
+  expect(root.querySelector("input")!.checked).toBe(false)
+})
+
+test("expect does not use a press-capable button to break a shared label", async () => {
+  const clicked = vi.fn()
+  mount(<><button aria-label="Save" onClick={clicked}>Save draft</button><input type="checkbox" aria-label="Save" /></>)
+  const allow = vi.fn(() => true)
+  await expect(createAgent({ allow }).act({ steps: [{ ref: "Save", action: "expect", args: ["draft"] }] })).resolves.toMatchObject({
+    ok: false, error: { message: expect.stringContaining('"Save" names 2 components: c1 Save, c2 Save.') },
+  })
+  expect(allow).not.toHaveBeenCalled()
+  expect(clicked).not.toHaveBeenCalled()
+})
+
+test("reports both row names when an action is ambiguous across rows", async () => {
+  const clicked = vi.fn()
+  const root = mount(<ul>
+    <li>Jamie Doe <button onClick={clicked}>Remove</button></li>
+    <li>Priya Shah <button onClick={clicked}>Remove</button></li>
+  </ul>)
+  const result = await createAgent().act({ steps: [{ ref: "Remove", action: "press" }] })
+  expect(result).toMatchObject({
+    ok: false, error: { step: 0, message: expect.stringContaining('c1 Remove (Jamie Doe), c2 Remove (Priya Shah)') },
+  })
+  const secondRow = get(root, "li:last-child")
+  get(secondRow, "button").textContent = "Archive"
+  secondRow.prepend("Remove ")
+  await expect(createAgent().query({ within: "Remove" })).resolves.toMatchObject({
+    error: expect.stringContaining('c1 Remove (Jamie Doe), c2 Archive (Remove Priya Shah)'),
+  })
+  expect(clicked).not.toHaveBeenCalled()
+})
+
 test("a whole-word item ref opens its accordion only when the item is unique", async () => {
   const root = mount(<Accordion.Root aria-label="Syntax" multiple>
     {["Strings & Literals 6", "Strings & Constants 3"].map(label =>
@@ -598,6 +688,35 @@ test("expect resolves whole words of a component label and requires a complete s
   }
 })
 
+test("expect requires a contiguous section path and every section word", async () => {
+  const root = html('<section aria-label="Account"><section aria-label="Billing"><section aria-label="Invoicing">' +
+    '<button>Renew</button></section></section></section>')
+  const clicked = vi.fn()
+  get(root, "button").onclick = clicked
+  const agent = createAgent()
+  for (const ref of [
+    "Account > Invoicing > Renew", "Billing > Account > Renew", "Account > Missing > Renew",
+    "Billing Invoicing Missing > Renew",
+  ]) {
+    const result = await agent.act({ steps: [{ ref, action: "expect", args: ["Renew"] }] })
+    expect(result.ok, ref).toBe(false)
+  }
+  for (const ref of ["Billing > Invoicing > Renew", "Billing Invoicing > Renew"]) {
+    const result = await agent.act({ steps: [{ ref, action: "expect", args: ["Renew"] }] })
+    expect(result.ok, ref).toBe(true)
+  }
+  expect(clicked).not.toHaveBeenCalled()
+})
+
+test("query within matches partial section labels only when all requested words occur", async () => {
+  html('<section aria-label="Account settings"><section aria-label="Billing details"><input aria-label="Email"></section></section>')
+  const agent = createAgent()
+  await expect(agent.query({ within: "Account Billing > Email" })).resolves.toMatchObject([{ label: "Email" }])
+  await expect(agent.query({ within: "Account Unknown > Email" })).resolves.toMatchObject({
+    error: expect.stringContaining("No component"),
+  })
+})
+
 
 test("query within retains the exact label when another control shares its row", async () => {
   html('<ul><li>Remove <button>Archive</button><button>Remove</button></li></ul>')
@@ -687,15 +806,21 @@ test("refuses a partial link match when another matching link is behind a tab", 
 })
 
 test("resolves a live link ref before a control with that label", async () => {
-  const root = html('<a href="#guide">Guide</a><button>L1</button>')
+  const root = html('<a href="#guide" aria-label="Guide">Open</a><button>L1</button>')
   const followed = vi.fn((event: Event) => event.preventDefault())
   const pressed = vi.fn()
   get(root, "a").onclick = followed
   get(root, "button").onclick = pressed
   const agent = createAgent()
-  expect(await agent.query({ kind: "link" })).toMatchObject([{ ref: "l1" }])
+  expect(await agent.query({ kind: "link" })).toMatchObject([{ ref: "l1", label: "Guide" }])
+  expect(await agent.act({ steps: [{ ref: "l1", action: "setValue", args: ["Guide"] }] })).toMatchObject({
+    ok: false, error: { step: 0, message: "link l1 takes no setValue now. It takes: press." },
+  })
   await expect(agent.act({ steps: [{ ref: "l1", action: "press" }] })).resolves.toMatchObject({ ok: true, steps: [{ ref: "l1" }] })
-  expect(followed).toHaveBeenCalledOnce()
+  await expect(agent.act({ steps: [{ ref: "l1", action: "click", args: ["Guide"] }] })).resolves.toMatchObject({
+    ok: true, steps: [{ ref: "l1", result: 'Pressed "Guide".' }],
+  })
+  expect(followed).toHaveBeenCalledTimes(2)
   expect(pressed).not.toHaveBeenCalled()
 })
 
@@ -721,6 +846,22 @@ test("scoped lookup uses whole words of a component label inside an exact owner"
   expect((await agent.act({ steps: [{ ...check, ref: "Details > Email" }] })).ok).toBe(true)
   expect((await agent.act({ steps: [{ ...check, ref: "Details > Work email" }] })).ok).toBe(true)
   expect((await agent.act({ steps: [{ ref: "Details > Email", action: "setValue", args: ["new"] }] })).ok).toBe(true)
+})
+
+test("a scope can name a NavigationMenu owner for an input in its open portal", async () => {
+  mount(<NavigationMenu.Root aria-label="Site navigation" defaultValue="docs">
+    <NavigationMenu.List><NavigationMenu.Item value="docs">
+      <NavigationMenu.Trigger>Documentation</NavigationMenu.Trigger>
+      <NavigationMenu.Content><input aria-label="Search" defaultValue="draft" /></NavigationMenu.Content>
+    </NavigationMenu.Item></NavigationMenu.List>
+    <NavigationMenu.Portal><NavigationMenu.Positioner><NavigationMenu.Popup>
+      <NavigationMenu.Viewport />
+    </NavigationMenu.Popup></NavigationMenu.Positioner></NavigationMenu.Portal>
+  </NavigationMenu.Root>)
+  expect(await until(() => !!document.querySelector('[aria-label="Search"]'))).toBe(true)
+  const agent = createAgent()
+  const step = { ref: "Site navigation > Search", action: "expect", args: ["draft"] }
+  await expect(agent.act({ steps: [step] })).resolves.toMatchObject({ ok: true })
 })
 
 test("presses a link that a closed tab reveals inside an open dialog that already has a button", async () => {
